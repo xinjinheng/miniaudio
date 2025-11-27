@@ -4049,6 +4049,34 @@ typedef ma_uint16 wchar_t;
 /* SIMD alignment in bytes. Currently set to 32 bytes in preparation for future AVX optimizations. */
 #define MA_SIMD_ALIGNMENT  32
 
+/* Enhanced runtime exception handling macros */
+#ifndef MA_ASSERT_NULL_CHECK
+#define MA_ASSERT_NULL_CHECK 1  /* Enable null check by default */
+#endif
+
+#if MA_ASSERT_NULL_CHECK
+#define MA_CHECK_NULL(p) \
+    do { \
+        if ((p) == NULL) { \
+            return MA_ERROR_NULL; \
+        } \
+    } while (0)
+#define MA_CHECK_NULL_MSG(p, msg) \
+    do { \
+        if ((p) == NULL) { \
+            ma_log_postf(ma_get_log(), MA_LOG_LEVEL_ERROR, "%s: Null pointer error at %s:%d\n", (msg), __FILE__, __LINE__); \
+            return MA_ERROR_NULL; \
+        } \
+    } while (0)
+#else
+#define MA_CHECK_NULL(p) \
+    do { \
+    } while (0)
+#define MA_CHECK_NULL_MSG(p, msg) \
+    do { \
+    } while (0)
+#endif
+
 /*
 Special wchar_t type to ensure any structures in the public sections that reference it have a
 consistent size across all platforms.
@@ -4267,7 +4295,14 @@ typedef enum
     MA_FAILED_TO_INIT_BACKEND         = -400,
     MA_FAILED_TO_OPEN_BACKEND_DEVICE  = -401,
     MA_FAILED_TO_START_BACKEND_DEVICE = -402,
-    MA_FAILED_TO_STOP_BACKEND_DEVICE  = -403
+    MA_FAILED_TO_STOP_BACKEND_DEVICE  = -403,
+    
+    /* Enhanced error codes for runtime exception handling */
+    MA_ERROR_NULL                     = -500,  /* Null pointer error */
+    MA_ERROR_RESOURCE_LEAK            = -501,  /* Resource leak detected */
+    MA_ERROR_NETWORK_TIMEOUT          = -502,  /* Network operation timeout */
+    MA_ERROR_RECONNECT_FAILED         = -503,  /* Failed to reconnect after network failure */
+    MA_ERROR_PLATFORM_API_FAILED      = -504   /* Platform-specific API call failed */
 } ma_result;
 
 
@@ -43543,19 +43578,18 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
         return ma_device_init_ex(NULL, 0, NULL, pConfig, pDevice);
     }
 
-    if (pDevice == NULL) {
-        return MA_INVALID_ARGS;
-    }
+    MA_CHECK_NULL(pDevice, "pDevice");
+    MA_CHECK_NULL(pConfig, "pConfig");
 
     MA_ZERO_OBJECT(pDevice);
 
-    if (pConfig == NULL) {
-        return MA_INVALID_ARGS;
-    }
-
     /* Check that we have our callbacks defined. */
-    if (pContext->callbacks.onDeviceInit == NULL) {
-        return MA_INVALID_OPERATION;
+    MA_CHECK_NULL(pContext->callbacks.onDeviceInit, "pContext->callbacks.onDeviceInit");
+
+    /* Check data callback */
+    if (pConfig->dataCallback == NULL) {
+        MA_LOG_ERROR(pContext, "Data callback is NULL.");
+        return MA_ERROR_NULL;
     }
 
     /* Basic config validation. */
@@ -44032,9 +44066,20 @@ MA_API ma_result ma_device_init_ex(const ma_backend backends[], ma_uint32 backen
 
 MA_API void ma_device_uninit(ma_device* pDevice)
 {
-    if (!ma_device__is_initialized(pDevice)) {
+    /* Check for NULL pointer */
+    if (pDevice == NULL) {
+        MA_LOG_WARNING(NULL, "Attempt to uninitialize NULL device.");
         return;
     }
+
+    /* Check if already uninitialized */
+    if (!ma_device__is_initialized(pDevice)) {
+        MA_LOG_WARNING(pDevice->pContext, "Attempt to uninitialize already uninitialized device.");
+        return;
+    }
+
+    /* Mark as uninitialized early to prevent double uninit */
+    ma_device__set_state(pDevice, ma_device_state_uninitialized);
 
     /*
     It's possible for the miniaudio side of the device and the backend to not be in sync due to
@@ -58928,6 +58973,13 @@ MA_API const char* ma_result_description(ma_result result)
         case MA_FAILED_TO_OPEN_BACKEND_DEVICE: return "Failed to open backend device";
         case MA_FAILED_TO_START_BACKEND_DEVICE: return "Failed to start backend device";
         case MA_FAILED_TO_STOP_BACKEND_DEVICE: return "Failed to stop backend device";
+        
+        /* Enhanced error codes descriptions */
+        case MA_ERROR_NULL:                     return "Null pointer error";
+        case MA_ERROR_RESOURCE_LEAK:            return "Resource leak detected";
+        case MA_ERROR_NETWORK_TIMEOUT:          return "Network operation timeout";
+        case MA_ERROR_RECONNECT_FAILED:         return "Failed to reconnect after network failure";
+        case MA_ERROR_PLATFORM_API_FAILED:      return "Platform-specific API call failed";
 
         default:                               return "Unknown error";
     }
@@ -58935,15 +58987,23 @@ MA_API const char* ma_result_description(ma_result result)
 
 MA_API void* ma_malloc(size_t sz, const ma_allocation_callbacks* pAllocationCallbacks)
 {
+    void* pMem;
+    
     if (pAllocationCallbacks != NULL) {
         if (pAllocationCallbacks->onMalloc != NULL) {
-            return pAllocationCallbacks->onMalloc(sz, pAllocationCallbacks->pUserData);
+            pMem = pAllocationCallbacks->onMalloc(sz, pAllocationCallbacks->pUserData);
         } else {
-            return NULL;    /* Do not fall back to the default implementation. */
+            pMem = NULL;    /* Do not fall back to the default implementation. */
         }
     } else {
-        return ma__malloc_default(sz, NULL);
+        pMem = ma__malloc_default(sz, NULL);
     }
+    
+    if (pMem == NULL && sz > 0) {
+        MA_LOG_ERROR(NULL, "Failed to allocate %zu bytes.", sz);
+    }
+    
+    return pMem;
 }
 
 MA_API void* ma_calloc(size_t sz, const ma_allocation_callbacks* pAllocationCallbacks)
@@ -58958,15 +59018,23 @@ MA_API void* ma_calloc(size_t sz, const ma_allocation_callbacks* pAllocationCall
 
 MA_API void* ma_realloc(void* p, size_t sz, const ma_allocation_callbacks* pAllocationCallbacks)
 {
+    void* pMem;
+    
     if (pAllocationCallbacks != NULL) {
         if (pAllocationCallbacks->onRealloc != NULL) {
-            return pAllocationCallbacks->onRealloc(p, sz, pAllocationCallbacks->pUserData);
+            pMem = pAllocationCallbacks->onRealloc(p, sz, pAllocationCallbacks->pUserData);
         } else {
-            return NULL;    /* Do not fall back to the default implementation. */
+            pMem = NULL;    /* Do not fall back to the default implementation. */
         }
     } else {
-        return ma__realloc_default(p, sz, NULL);
+        pMem = ma__realloc_default(p, sz, NULL);
     }
+    
+    if (pMem == NULL && sz > 0) {
+        MA_LOG_ERROR(NULL, "Failed to reallocate %zu bytes.", sz);
+    }
+    
+    return pMem;
 }
 
 MA_API void ma_free(void* p, const ma_allocation_callbacks* pAllocationCallbacks)
@@ -77415,9 +77483,7 @@ MA_API ma_result ma_engine_init(const ma_engine_config* pConfig, ma_engine* pEng
     ma_spatializer_listener_config listenerConfig;
     ma_uint32 iListener;
 
-    if (pEngine == NULL) {
-        return MA_INVALID_ARGS;
-    }
+    MA_CHECK_NULL(pEngine, "pEngine");
 
     MA_ZERO_OBJECT(pEngine);
 
@@ -77683,7 +77749,15 @@ MA_API void ma_engine_uninit(ma_engine* pEngine)
 {
     ma_uint32 iListener;
 
+    /* Check for NULL pointer */
     if (pEngine == NULL) {
+        MA_LOG_WARNING(NULL, "Attempt to uninitialize NULL engine.");
+        return;
+    }
+
+    /* Check if already uninitialized */
+    if (pEngine->nodeGraph.pContext == NULL) {
+        MA_LOG_WARNING(NULL, "Attempt to uninitialize already uninitialized engine.");
         return;
     }
 
