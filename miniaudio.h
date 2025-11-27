@@ -4267,7 +4267,13 @@ typedef enum
     MA_FAILED_TO_INIT_BACKEND         = -400,
     MA_FAILED_TO_OPEN_BACKEND_DEVICE  = -401,
     MA_FAILED_TO_START_BACKEND_DEVICE = -402,
-    MA_FAILED_TO_STOP_BACKEND_DEVICE  = -403
+    MA_FAILED_TO_STOP_BACKEND_DEVICE  = -403,
+
+    /* New error codes for enhanced exception handling. */
+    MA_ERROR_NULL                     = -500,  /* Null pointer error. */
+    MA_ERROR_RESOURCE_LEAK            = -501,  /* Resource leak detected. */
+    MA_ERROR_NETWORK_TIMEOUT          = -502,  /* Network operation timed out. */
+    MA_ERROR_RECONNECT_FAILED         = -503   /* Failed to reconnect after network loss. */
 } ma_result;
 
 
@@ -12309,6 +12315,10 @@ Standard Library Stuff
 ******************************************************************************/
 #ifndef MA_ASSERT
 #define MA_ASSERT(condition)            assert(condition)
+#endif
+
+#ifndef MA_ASSERT_NULL_CHECK
+#define MA_ASSERT_NULL_CHECK(condition) MA_ASSERT(condition)
 #endif
 
 #ifndef MA_MALLOC
@@ -43538,13 +43548,26 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
     ma_device_descriptor descriptorPlayback;
     ma_device_descriptor descriptorCapture;
 
-    /* The context can be null, in which case we self-manage it. */
-    if (pContext == NULL) {
-        return ma_device_init_ex(NULL, 0, NULL, pConfig, pDevice);
+    /* Null pointer checks */
+    MA_ASSERT_NULL_CHECK(pConfig != NULL);
+    MA_ASSERT_NULL_CHECK(pDevice != NULL);
+
+    if (pConfig == NULL) {
+        return MA_ERROR_NULL;
     }
 
     if (pDevice == NULL) {
-        return MA_INVALID_ARGS;
+        return MA_ERROR_NULL;
+    }
+
+    /* Check for required callback */
+    if (pConfig->dataCallback == NULL) {
+        return MA_ERROR_NULL;
+    }
+
+    /* The context can be null, in which case we self-manage it. */
+    if (pContext == NULL) {
+        return ma_device_init_ex(NULL, 0, NULL, pConfig, pDevice);
     }
 
     MA_ZERO_OBJECT(pDevice);
@@ -43951,8 +43974,21 @@ MA_API ma_result ma_device_init_ex(const ma_backend backends[], ma_uint32 backen
     ma_uint32 backendsToIterateCount;
     ma_allocation_callbacks allocationCallbacks;
 
+    /* Null pointer checks */
+    MA_ASSERT_NULL_CHECK(pConfig != NULL);
+    MA_ASSERT_NULL_CHECK(pDevice != NULL);
+
     if (pConfig == NULL) {
-        return MA_INVALID_ARGS;
+        return MA_ERROR_NULL;
+    }
+
+    if (pDevice == NULL) {
+        return MA_ERROR_NULL;
+    }
+
+    /* Check for required callback */
+    if (pConfig->dataCallback == NULL) {
+        return MA_ERROR_NULL;
     }
 
     if (pContextConfig != NULL) {
@@ -44032,6 +44068,13 @@ MA_API ma_result ma_device_init_ex(const ma_backend backends[], ma_uint32 backen
 
 MA_API void ma_device_uninit(ma_device* pDevice)
 {
+    /* Null pointer check */
+    MA_ASSERT_NULL_CHECK(pDevice != NULL);
+
+    if (pDevice == NULL) {
+        return;
+    }
+
     if (!ma_device__is_initialized(pDevice)) {
         return;
     }
@@ -58929,6 +58972,12 @@ MA_API const char* ma_result_description(ma_result result)
         case MA_FAILED_TO_START_BACKEND_DEVICE: return "Failed to start backend device";
         case MA_FAILED_TO_STOP_BACKEND_DEVICE: return "Failed to stop backend device";
 
+        /* New error codes for enhanced exception handling. */
+        case MA_ERROR_NULL:                     return "Null pointer error";
+        case MA_ERROR_RESOURCE_LEAK:            return "Resource leak detected";
+        case MA_ERROR_NETWORK_TIMEOUT:          return "Network operation timed out";
+        case MA_ERROR_RECONNECT_FAILED:         return "Failed to reconnect after network loss";
+
         default:                               return "Unknown error";
     }
 }
@@ -66268,6 +66317,14 @@ MA_API ma_result ma_decoder_init(ma_decoder_read_proc onRead, ma_decoder_seek_pr
     ma_decoder_config config;
     ma_result result;
 
+    /* Check for NULL pointers */
+    MA_ASSERT_NULL_CHECK(onRead != NULL);
+    MA_ASSERT_NULL_CHECK(pDecoder != NULL);
+
+    if (onRead == NULL || pDecoder == NULL) {
+        return MA_ERROR_NULL;
+    }
+
     config = ma_decoder_config_init_copy(pConfig);
 
     result = ma_decoder__preinit(onRead, onSeek, NULL, pUserData, &config, pDecoder);
@@ -67275,8 +67332,11 @@ MA_API ma_result ma_decoder_init_file_w(const wchar_t* pFilePath, const ma_decod
 
 MA_API ma_result ma_decoder_uninit(ma_decoder* pDecoder)
 {
+    /* Check for NULL pointer */
+    MA_ASSERT_NULL_CHECK(pDecoder != NULL);
+
     if (pDecoder == NULL) {
-        return MA_INVALID_ARGS;
+        return MA_ERROR_NULL;
     }
 
     if (pDecoder->pBackend != NULL) {
@@ -68029,6 +68089,15 @@ MA_API ma_result ma_encoder_init(ma_encoder_write_proc onWrite, ma_encoder_seek_
 {
     ma_result result;
 
+    /* Check for NULL pointers */
+    MA_ASSERT_NULL_CHECK(onWrite != NULL);
+    MA_ASSERT_NULL_CHECK(pConfig != NULL);
+    MA_ASSERT_NULL_CHECK(pEncoder != NULL);
+
+    if (onWrite == NULL || pConfig == NULL || pEncoder == NULL) {
+        return MA_ERROR_NULL;
+    }
+
     result = ma_encoder_preinit(pConfig, pEncoder);
     if (result != MA_SUCCESS) {
         return result;
@@ -68040,6 +68109,9 @@ MA_API ma_result ma_encoder_init(ma_encoder_write_proc onWrite, ma_encoder_seek_
 
 MA_API void ma_encoder_uninit(ma_encoder* pEncoder)
 {
+    /* Check for NULL pointer */
+    MA_ASSERT_NULL_CHECK(pEncoder != NULL);
+
     if (pEncoder == NULL) {
         return;
     }
@@ -77415,8 +77487,11 @@ MA_API ma_result ma_engine_init(const ma_engine_config* pConfig, ma_engine* pEng
     ma_spatializer_listener_config listenerConfig;
     ma_uint32 iListener;
 
+    /* Null pointer check */
+    MA_ASSERT_NULL_CHECK(pEngine != NULL);
+
     if (pEngine == NULL) {
-        return MA_INVALID_ARGS;
+        return MA_ERROR_NULL;
     }
 
     MA_ZERO_OBJECT(pEngine);
@@ -77682,6 +77757,9 @@ on_error_1:
 MA_API void ma_engine_uninit(ma_engine* pEngine)
 {
     ma_uint32 iListener;
+
+    /* Null pointer check */
+    MA_ASSERT_NULL_CHECK(pEngine != NULL);
 
     if (pEngine == NULL) {
         return;
